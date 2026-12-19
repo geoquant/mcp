@@ -1,4 +1,5 @@
 import { defineMcpApp } from '../mcp-apps/define'
+import { toolErrorOf } from '../tool-errors'
 import { collectWorkerDiagram } from './collect'
 import {
   DIAGRAM_RESOURCE_URI,
@@ -53,7 +54,13 @@ export const workerDiagramApp = defineMcpApp({
     const meta = result._meta ? { meta: result._meta } : {}
     if (result.isError || !result.structuredContent) {
       const text = result.content.find((block) => block.type === 'text')?.text
-      return { ok: false, text: text ?? 'Worker diagram collection failed.', ...meta }
+      return {
+        ok: false,
+        text: text ?? 'Worker diagram collection failed.',
+        // The collector tags each error result with why it failed; one without structuredContent is its own bug.
+        error: toolErrorOf(result) ?? { kind: 'internal' },
+        ...meta
+      }
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- The collector builds structuredContent with WorkerDiagramSchema, and defineMcpApp parses it again.
     return { ok: true, value: result.structuredContent as WorkerDiagram, ...meta }

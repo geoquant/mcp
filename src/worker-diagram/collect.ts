@@ -6,9 +6,11 @@ import { authorize, isCatalogScope } from '../api-permissions'
 import type { Connection } from '../api-permissions'
 import { fillPathParams } from '../api-path-template'
 import type { CallPlan } from '../forge-tools/plan'
-import { ApiReadError, apiReader } from '../mcp-apps/api-read'
+import { ApiReadError, apiReader, readErrorOf } from '../mcp-apps/api-read'
 import { WWW_AUTHENTICATE_META_KEY } from '../scope-challenge'
 import { ScopeChallenge } from '../scope-challenge'
+import { classified, taggedLike } from '../tool-errors'
+import type { ToolError } from '../tool-errors'
 import { DENIED_SCOPE_PATTERN, DIAGRAM_ERRORS, WorkerDiagramSchema } from './contract'
 import type { DiagramInput, WorkerDiagram } from './contract'
 import { projectConfiguration } from './project'
@@ -95,6 +97,22 @@ class RateLimited extends Error {
     super('rateLimited')
   }
 }
+/**
+ * A failure of this collector itself: a read it planned that isn't the one it meant, or something
+ * that threw outside a read. Also the call's deadline passing before the Worker's settings
+ * answered, as a request that fails before Cloudflare answers is (`apiReader`).
+ */
+const INTERNAL_ERROR: ToolError = { kind: 'internal' }
+/**
+ * The call was cancelled. No kind fits: nothing failed, and the client that cancelled it reads no
+ * result. Left `other`, as listed in `tests/mcp-app-error-kinds.test.ts`.
+ */
+const CANCELLED_ERROR: ToolError = { kind: 'other' }
+/** The Worker isn't there: Cloudflare answered its settings 404, as the direct tools record it. */
+const NOT_FOUND_ERROR: ToolError = { kind: 'api_4xx', status: 404 }
+/** The call needs an account the run can't pick: none, too many to search, or more than one has the Worker. */
+const NEEDS_ACCOUNT_ERROR: ToolError = { kind: 'needs_account' }
+
 class ReadFailure extends Error {
   constructor(
     readonly denied = false,
@@ -102,7 +120,9 @@ class ReadFailure extends Error {
     /** For a refused read, the OAuth scope the connection lacks, as authorize() names it. */
     readonly scope?: string,
     /** Cloudflare's `errors[].code` values, to tell one 404 from another. */
-    readonly codes: ReadonlyArray<number> = []
+    readonly codes: ReadonlyArray<number> = [],
+    /** Why the read failed, for metrics, when the run's tool error is this read's. */
+    readonly error: ToolError = INTERNAL_ERROR
   ) {
     super('readFailure')
   }
@@ -149,19 +169,23 @@ const READER_OPTIONS = { withoutErrorBody: true }
  * The readers already leave the response body out (READER_OPTIONS); this cuts the text to 2 KB.
  */
 function capped(result: CallToolResult): CallToolResult {
-  return {
-    ...result,
-    content: result.content.map((content) => ({
-      type: 'text' as const,
-      text:
-        content.type === 'text'
-          ? content.text.slice(0, 2048)
-          : 'Worker diagram authorization required.'
-    }))
-  }
+  return taggedLike(
+    {
+      ...result,
+      content: result.content.map((content) => ({
+        type: 'text' as const,
+        text:
+          content.type === 'text'
+            ? content.text.slice(0, 2048)
+            : 'Worker diagram authorization required.'
+      }))
+    },
+    result
+  )
 }
-function failure(text: string): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text }] }
+/** The run's tool error, tagged with why it failed for metrics. */
+function failure(text: string, error: ToolError): CallToolResult {
+  return classified({ isError: true, content: [{ type: 'text', text }] }, error.kind, error.status)
 }
 
 /**
@@ -227,7 +251,10 @@ async function findWorkerAccount(
   const accounts = props.accounts.filter((account) => /^[a-fA-F0-9]{32}$/.test(account.id))
   if (!accounts.length) {
     // The grant keeps no list for a sign-in with too many accounts, only their count.
-    return failure(props.accountCount ? DIAGRAM_ERRORS.tooManyAccounts : DIAGRAM_ERRORS.noAccounts)
+    return failure(
+      props.accountCount ? DIAGRAM_ERRORS.tooManyAccounts : DIAGRAM_ERRORS.noAccounts,
+      NEEDS_ACCOUNT_ERROR
+    )
   }
   const reader = apiReader(context, lookupSignal(signal, deadlineAt), CALLER, READER_OPTIONS)
   const probes = await Promise.all(
@@ -244,7 +271,7 @@ async function findWorkerAccount(
     })
   )
   if (signal.aborted) {
-    return failure(DIAGRAM_ERRORS.cancelled)
+    return failure(DIAGRAM_ERRORS.cancelled, CANCELLED_ERROR)
   }
   // A Worker with no versions is there too: the collector reads it again and says so.
   const matches = probes.flatMap((probe) =>
@@ -257,7 +284,8 @@ async function findWorkerAccount(
     return failure(
       DIAGRAM_ERRORS.ambiguous(
         matches.map((account) => `${account.name} (${account.id})`).join(', ')
-      )
+      ),
+      NEEDS_ACCOUNT_ERROR
     )
   }
   if (matches.length === 1) {
@@ -278,10 +306,11 @@ async function findWorkerAccount(
     if (limited) {
       return capped(limited.result)
     }
+    const denied = refused.find((error) => error.status === 401 || error.status === 403)
     return failure(
-      refused.some((error) => error.status === 401 || error.status === 403)
-        ? DIAGRAM_ERRORS.rootDenied
-        : DIAGRAM_ERRORS.rootFailed
+      denied ? DIAGRAM_ERRORS.rootDenied : DIAGRAM_ERRORS.rootFailed,
+      // The probe that failed it: a refusal, else the first failure (a 5xx, an answer it can't read).
+      (denied ?? refused.at(0))?.error ?? readErrorOf(unproven[0]) ?? INTERNAL_ERROR
     )
   }
   const names = await workerNamesIn(
@@ -291,9 +320,12 @@ async function findWorkerAccount(
     deadlineAt
   )
   if (signal.aborted) {
-    return failure(DIAGRAM_ERRORS.cancelled)
+    return failure(DIAGRAM_ERRORS.cancelled, CANCELLED_ERROR)
   }
-  return failure(DIAGRAM_ERRORS.notFoundIn(accounts.length, closestWorkerNames(scriptName, names)))
+  return failure(
+    DIAGRAM_ERRORS.notFoundIn(accounts.length, closestWorkerNames(scriptName, names)),
+    NOT_FOUND_ERROR
+  )
 }
 
 /** Levenshtein distance, with a swap of two neighbours counted once ("companoin"). */
@@ -485,7 +517,8 @@ export async function collectWorkerDiagram(
   }
   const input = { account_id: account, script_name: requested.script_name }
   if (props.type === 'account_token' && props.account.id !== input.account_id) {
-    return failure(DIAGRAM_ERRORS.accountMismatch)
+    // An account token passed another account's ID.
+    return failure(DIAGRAM_ERRORS.accountMismatch, { kind: 'invalid_arguments' })
   }
 
   const controller = new AbortController()
@@ -512,6 +545,8 @@ export async function collectWorkerDiagram(
   let rootDenied = false
   // The account read itself was refused: a settings refusal after it answered is a permission.
   let accountDenied = false
+  // Why the account or settings read failed, for metrics, when the run fails on it.
+  let rootError: ToolError | undefined
   const worker: WorkerDiagram['worker'] = { name: input.script_name }
   const relationships: Array<Relationship> = []
   const relationshipKeys = new Set<string>()
@@ -595,7 +630,7 @@ export async function collectWorkerDiagram(
     )
     check()
     if (plan.kind !== 'request') {
-      throw new ReadFailure()
+      throw new ReadFailure(false, undefined, undefined, [], INTERNAL_ERROR)
     }
     const base = new URL(env.CLOUDFLARE_API_BASE)
     const url = new URL(plan.url)
@@ -619,7 +654,7 @@ export async function collectWorkerDiagram(
       (op === 'zones' && query?.['account.id'] !== input.account_id) ||
       (op === 'routes' && !verifiedZones.has(path.zone_id))
     ) {
-      throw new ReadFailure()
+      throw new ReadFailure(false, undefined, undefined, [], INTERNAL_ERROR)
     }
     check()
     attempts++
@@ -638,7 +673,7 @@ export async function collectWorkerDiagram(
       }
       if (!isApiReadError(error)) {
         // Too large, not JSON, or not an envelope.
-        throw new ReadFailure()
+        throw new ReadFailure(false, undefined, undefined, [], readErrorOf(error) ?? INTERNAL_ERROR)
       }
       if (root && (scopeChallenge.response || error.result._meta?.[WWW_AUTHENTICATE_META_KEY])) {
         throw new Challenge(capped(error.result))
@@ -652,7 +687,8 @@ export async function collectWorkerDiagram(
         denied,
         error.status,
         denied ? missingScope(plan, expectedPath) : undefined,
-        error.codes
+        error.codes,
+        error.error
       )
     }
     if (signal.aborted) {
@@ -662,7 +698,8 @@ export async function collectWorkerDiagram(
       throw new Stop('deadline')
     }
     if (envelope.success === false) {
-      throw new ReadFailure()
+      // A 2xx with `success: false`: a failed answer, as the direct tools' api_other.
+      throw new ReadFailure(false, undefined, undefined, [], { kind: 'api_other' })
     }
     return envelope
   }
@@ -834,6 +871,9 @@ export async function collectWorkerDiagram(
       z.object({ id: z.literal(input.account_id) }).parse(
         (
           await read('account', accountPath, undefined, { root: true }).catch((error: unknown) => {
+            if (isReadFailure(error)) {
+              rootError = error.error
+            }
             if (isReadFailure(error) && error.denied) {
               rootDenied = true
               accountDenied = true
@@ -847,6 +887,9 @@ export async function collectWorkerDiagram(
     const root = Settings.parse(
       (
         await read('settings', scriptPath, undefined, { root: true }).catch((error: unknown) => {
+          if (isReadFailure(error)) {
+            rootError = error.error
+          }
           if (isReadFailure(error) && hasNoVersions(error.status, error.codes)) {
             rootUnversioned = true
           } else if (isReadFailure(error) && error.status === 404) {
@@ -1390,32 +1433,44 @@ export async function collectWorkerDiagram(
       return error.result
     }
     if (signal.aborted || (isStop(error) && error.reason === 'cancelled')) {
-      return failure(DIAGRAM_ERRORS.cancelled)
+      return failure(DIAGRAM_ERRORS.cancelled, CANCELLED_ERROR)
     }
     if (rootMissing) {
       const names = await workerNamesIn([input.account_id], context, signal, deadlineAt)
       if (signal.aborted) {
-        return failure(DIAGRAM_ERRORS.cancelled)
+        return failure(DIAGRAM_ERRORS.cancelled, CANCELLED_ERROR)
       }
       return failure(
         DIAGRAM_ERRORS.notFoundInAccount(
           input.script_name,
           input.account_id,
           closestWorkerNames(input.script_name, names)
-        )
+        ),
+        rootError ?? NOT_FOUND_ERROR
       )
     }
     if (rootUnversioned) {
-      return failure(DIAGRAM_ERRORS.noVersions(input.script_name, input.account_id))
+      return failure(
+        DIAGRAM_ERRORS.noVersions(input.script_name, input.account_id),
+        rootError ?? NOT_FOUND_ERROR
+      )
     }
     if (accountDenied && !signInHasAccount(props, input.account_id)) {
-      return failure(DIAGRAM_ERRORS.accountNotConnected(input.account_id))
+      // Cloudflare refused the account read: its refusal, as the direct tools record it.
+      return failure(
+        DIAGRAM_ERRORS.accountNotConnected(input.account_id),
+        rootError ?? INTERNAL_ERROR
+      )
     }
     if (!rootEstablished) {
-      return failure(rootDenied ? DIAGRAM_ERRORS.rootDenied : DIAGRAM_ERRORS.rootFailed)
+      return failure(
+        rootDenied ? DIAGRAM_ERRORS.rootDenied : DIAGRAM_ERRORS.rootFailed,
+        // The root read's own failure; else an answer it can't read, or the deadline passed.
+        rootError ?? readErrorOf(error) ?? INTERNAL_ERROR
+      )
     }
     if (!isStop(error)) {
-      return failure(DIAGRAM_ERRORS.failedSafely)
+      return failure(DIAGRAM_ERRORS.failedSafely, INTERNAL_ERROR)
     }
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- coverage holds exactly the schema's keys.
     for (const key of Object.keys(coverage) as Array<CoverageKey>) {
@@ -1433,7 +1488,7 @@ export async function collectWorkerDiagram(
     controller.abort()
   }
   if (signal.aborted) {
-    return failure(DIAGRAM_ERRORS.cancelled)
+    return failure(DIAGRAM_ERRORS.cancelled, CANCELLED_ERROR)
   }
   if (queueProducers.length) {
     const queues = coverage.queues

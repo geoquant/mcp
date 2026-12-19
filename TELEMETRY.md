@@ -14,7 +14,7 @@ Telemetry lets us find bugs and see how the server's tools are used across all c
   - The MCP protocol version (e.g. `2026-07-28`)
   - Whether the connection uses Code Mode or the direct tools (`?codemode=false`)
   - Whether the connection uses OAuth or an API token
-  - When the call failed: a fixed label for why (e.g. `refused_missing_scope`, `rate_limited`, `code_error`) and the HTTP status of the Cloudflare API answer that failed it
+  - When the call failed: a fixed label for why (e.g. `refused_missing_scope`, `rate_limited`, `code_error`) and the HTTP status of the Cloudflare API answer that failed it. The interactive cards' tools (MCP Apps such as `dns_records`, `d1_studio` and `workers_diagram`) and the reads their cards make use the same labels: a refused or failed Cloudflare read by its status, arguments the tool can't use as `invalid_arguments`, a call that needs an account picked as `needs_account`, and a D1 query that isn't one read as `policy_refused`. A call the client cancels is recorded as `other`
   - Your Cloudflare user ID, when you connect with OAuth or a user API token. Calls made with an account API token have no user ID.
 - For each Cloudflare API request a tool call sends:
   - The HTTP method and the OpenAPI path template, with every ID left as a placeholder (e.g. `GET /accounts/{account_id}/workers/scripts`)

@@ -1,6 +1,11 @@
 import { autoResolvedAccountId, missingAccountMessage } from '../auth/account-access'
 import { tools as d1Tools } from '../generated/forge-mcp/d1/tools'
-import { ApiReadError, apiReader, isUnsupportedRead } from '../mcp-apps/api-read'
+import {
+  ApiReadError,
+  apiReader,
+  isUnsupportedRead,
+  UNSUPPORTED_READ_ERROR
+} from '../mcp-apps/api-read'
 import { defineMcpApp } from '../mcp-apps/define'
 import type { AppToolArguments } from '../mcp-apps/define'
 import { appHtml } from './app-html.generated'
@@ -54,18 +59,32 @@ export async function rawCallRefusal(
   return `D1 Studio runs only one read from the view (${statement.kind === 'write' ? statement.keyword : statement.kind}). The agent runs writes with d1_query once the user agrees.`
 }
 
-/** Why a query can't run, in words for the model, or undefined when it is one read. */
-function refusalOf(label: string, sql: string): string | undefined {
+/**
+ * Why a query can't run, in words for the model, and its kind for metrics, or
+ * undefined when it is one read. An empty query is an invalid argument; more
+ * than one statement or a write is this server's policy (one read per query),
+ * as the view's `d1_raw` refusals are.
+ */
+function refusalOf(
+  label: string,
+  sql: string
+): { text: string; kind: 'invalid_arguments' | 'policy_refused' } | undefined {
   const statement = classifyStatement(sql)
   switch (statement.kind) {
     case 'read':
       return undefined
     case 'empty':
-      return `${label} is empty.`
+      return { text: `${label} is empty.`, kind: 'invalid_arguments' }
     case 'multiple':
-      return `${label} has more than one statement. d1_studio runs one read per query; pass earlier reads as steps.`
+      return {
+        text: `${label} has more than one statement. d1_studio runs one read per query; pass earlier reads as steps.`,
+        kind: 'policy_refused'
+      }
     case 'write':
-      return `${label} is not a read (${statement.keyword}). d1_studio only runs reads; use d1_query for writes, after the user agrees.`
+      return {
+        text: `${label} is not a read (${statement.keyword}). d1_studio only runs reads; use d1_query for writes, after the user agrees.`,
+        kind: 'policy_refused'
+      }
   }
 }
 
@@ -173,7 +192,11 @@ export const d1StudioApp = defineMcpApp({
   async run(input, context, signal) {
     const accountId = input.account_id ?? autoResolvedAccountId(context.props)
     if (!accountId) {
-      return { ok: false, text: missingAccountMessage(context.props, 'Use GET /accounts.') }
+      return {
+        ok: false,
+        text: missingAccountMessage(context.props, 'Use GET /accounts.'),
+        error: { kind: 'needs_account' }
+      }
     }
 
     const steps = input.steps ?? []
@@ -181,9 +204,18 @@ export const d1StudioApp = defineMcpApp({
     const refusals = [
       ...steps.map((s, i) => refusalOf(`Step ${i + 1} (${s.title})`, s.sql)),
       input.sql === undefined ? undefined : refusalOf('sql', input.sql)
-    ].filter((r): r is string => !!r)
+    ].filter((r) => r !== undefined)
     if (refusals.length) {
-      return { ok: false, text: refusals.join('\n') }
+      return {
+        ok: false,
+        text: refusals.map((r) => r.text).join('\n'),
+        // A write or a second statement anywhere is the policy refusal; only empty queries are invalid arguments.
+        error: {
+          kind: refusals.some((r) => r.kind === 'policy_refused')
+            ? 'policy_refused'
+            : 'invalid_arguments'
+        }
+      }
     }
 
     const reader = apiReader(context, signal, 'd1_studio')
@@ -246,10 +278,14 @@ export const d1StudioApp = defineMcpApp({
         throw error
       }
       if (error instanceof ApiReadError) {
-        return { ok: false, text: error.text, meta: error.result._meta }
+        return { ok: false, text: error.text, error: error.error, meta: error.result._meta }
       }
       if (isUnsupportedRead(error)) {
-        return { ok: false, text: 'Cloudflare returned an unsupported D1 response.' }
+        return {
+          ok: false,
+          text: 'Cloudflare returned an unsupported D1 response.',
+          error: UNSUPPORTED_READ_ERROR
+        }
       }
       throw error
     }

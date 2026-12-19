@@ -87,7 +87,7 @@ const fixtureDefinition: McpAppDefinition<typeof FixtureInput, typeof FixtureOut
       )
       .catch((error: unknown) => error)
     if (scripts instanceof ApiReadError)
-      return { ok: false, text: scripts.text, meta: scripts.result._meta }
+      return { ok: false, text: scripts.text, error: scripts.error, meta: scripts.result._meta }
     if (scripts instanceof Error) throw scripts
     const names = (scripts as { result: { id: string }[] }).result
       .map((s) => s.id)
@@ -329,7 +329,12 @@ describe('usage events on App results', () => {
     Object.assign(env, { SPARROW_SOURCE_KEY: 'test-source-key' })
     const app = defineMcpApp({
       ...fixtureDefinition,
-      run: async () => ({ ok: false, text: 'refused', meta: { 'mcp/www_authenticate': ['x'] } })
+      run: async () => ({
+        ok: false,
+        text: 'refused',
+        error: { kind: 'refused_missing_scope', status: 403 },
+        meta: { 'mcp/www_authenticate': ['x'] }
+      })
     })
     const result = await app.call({}, { ...context(), view: true }, ctx)
     expect(result._meta).toEqual({
