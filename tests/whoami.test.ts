@@ -50,7 +50,12 @@ describe('whoami tool definition', () => {
   it('declares itself as the OpenAI profile tool', () => {
     expect(WHOAMI_TOOL).toMatchObject({
       name: 'whoami',
-      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+      annotations: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      },
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       outputSchema: { required: ['id'], additionalProperties: false },
       _meta: { 'openai/profile': true }

@@ -73,7 +73,8 @@ describe('codemode tool titles', () => {
     expect(tool?.title).toBe('Cloudflare API Spec Search')
     expect(tool?.annotations).toMatchObject({
       title: 'Cloudflare API Spec Search',
-      readOnlyHint: false,
+      readOnlyHint: true,
+      idempotentHint: true,
       openWorldHint: false,
       destructiveHint: false
     })

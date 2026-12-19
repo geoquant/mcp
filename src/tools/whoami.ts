@@ -34,6 +34,7 @@ const ANNOTATIONS = {
   title: TITLE,
   readOnlyHint: true,
   destructiveHint: false,
+  idempotentHint: true,
   openWorldHint: false
 }
 

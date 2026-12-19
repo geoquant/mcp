@@ -87,7 +87,8 @@ export const DOCS_TOOL: Tool = {
   },
   annotations: {
     title: 'Cloudflare Docs Search',
-    readOnlyHint: false,
+    readOnlyHint: true,
+    idempotentHint: true,
     openWorldHint: false,
     destructiveHint: false
   }
@@ -138,7 +139,8 @@ export function registerDocsTool(server: McpServer) {
       outputSchema: DocsOutputSchema,
       annotations: {
         title: 'Cloudflare Docs Search',
-        readOnlyHint: false,
+        readOnlyHint: true,
+        idempotentHint: true,
         openWorldHint: false,
         destructiveHint: false
       }
