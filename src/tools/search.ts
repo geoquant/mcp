@@ -90,7 +90,8 @@ export function registerSearchTool(server: McpServer, truncateByDefault: boolean
       inputSchema: SearchInputSchema,
       annotations: {
         title: 'Cloudflare API Spec Search',
-        readOnlyHint: false,
+        readOnlyHint: true,
+        idempotentHint: true,
         openWorldHint: false,
         destructiveHint: false
       }
