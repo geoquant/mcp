@@ -66,8 +66,9 @@ async () => {
 }
 
 // Built once per isolate rather than for every request's server.
+// Strict, so the SDK refuses an unknown argument before any code runs.
 const SearchInputSchema = withCachedJsonSchema(
-  z.object({
+  z.strictObject({
     code: z.string().describe('JavaScript async arrow function to search the OpenAPI spec'),
     truncate: z.boolean().optional().describe(TRUNCATE_ARGUMENT_DESCRIPTION)
   })
