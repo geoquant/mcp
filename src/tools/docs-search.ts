@@ -60,7 +60,8 @@ export const DOCS_TOOL: Tool = {
     properties: {
       query: { type: 'string', description: 'Cloudflare documentation search query' }
     },
-    required: ['query']
+    required: ['query'],
+    additionalProperties: false
   },
   outputSchema: {
     $schema: 'https://json-schema.org/draft/2020-12/schema',
@@ -108,8 +109,10 @@ export async function runDocsTool(query: string) {
 }
 
 // Built once per isolate rather than for every request's server.
-const DocsInputSchema = withCachedJsonSchema(
-  z.object({
+// Strict, so an unknown argument is refused before AI Search is asked; the direct
+// tools check `docs` arguments with it too.
+export const DocsInputSchema = withCachedJsonSchema(
+  z.strictObject({
     query: z.string().describe('Cloudflare documentation search query')
   })
 )

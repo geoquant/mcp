@@ -1,4 +1,3 @@
-import { z } from 'zod'
 import { env, waitUntil } from 'cloudflare:workers'
 import { PROTOCOL_VERSION_META_KEY } from '@modelcontextprotocol/server'
 import type {
@@ -23,7 +22,7 @@ import type { RequestClient } from '../metrics'
 import { apiRequestRow, outcomeOf, recordApiRequest, startApiRun } from '../api-requests'
 import type { ApiRequestOutcome, ApiRun } from '../api-requests'
 import { checkResponse } from '../response-validation'
-import { DOCS_TOOL, runDocsTool } from './docs-search'
+import { DOCS_TOOL, DocsInputSchema, runDocsTool } from './docs-search'
 import { WHOAMI_TOOL, WhoamiInputSchema, runWhoamiTool } from './whoami'
 import { SUBMIT_FEEDBACK_TOOL, feedbackTools, runSubmitFeedbackTool } from './submit-feedback'
 import {
@@ -122,7 +121,7 @@ export function registerForgeTools(
 
     try {
       if (name === DOCS_TOOL.name) {
-        const parsed = z.object({ query: z.string() }).safeParse(args)
+        const parsed = DocsInputSchema.safeParse(args)
         result = parsed.success
           ? await runDocsTool(parsed.data.query)
           : toolError(

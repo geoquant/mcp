@@ -816,8 +816,9 @@ const ACCOUNT_ID_PARAM_DESCRIPTION =
   'Cloudflare account ID to run against. Optional when the session is authorized for exactly one account, and for account-independent calls such as GET /accounts.'
 
 // Built once per isolate rather than for every request's server.
+// Strict, so the SDK refuses an unknown argument before any code runs.
 const ExecuteInputSchema = withCachedJsonSchema(
-  z.object({
+  z.strictObject({
     code: z.string().describe('JavaScript async arrow function to execute'),
     account_id: z.string().optional().describe(ACCOUNT_ID_PARAM_DESCRIPTION),
     truncate: z.boolean().optional().describe(TRUNCATE_ARGUMENT_DESCRIPTION)
