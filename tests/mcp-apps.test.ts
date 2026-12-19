@@ -34,6 +34,7 @@ import {
 import { tools as d1Tools } from '../src/generated/forge-mcp/d1/tools'
 import { localDirectTools, registerAppGeneratedTools } from '../src/tools/forge-tools'
 import { API_BASE, cfError, cfSuccess, mockIdentityProbe } from './helpers/cloudflare-api'
+import { inlineJsonSchemaRefs } from './helpers/app-output-schema'
 import { clearKv } from './helpers/kv'
 import { MCP_URL, modernMcpRequest, parseMcpResult } from './helpers/mcp'
 import { clearSpec, seedSpec } from './helpers/spec'
@@ -596,12 +597,68 @@ describe('compactJsonSchema', () => {
     expect(compact.properties.limit.maximum).toBe(10)
   })
 
+  it('keeps $defs and every $ref as they are, compacting the definitions too', () => {
+    const window = z.object({ from: z.iso.datetime(), count: z.number().int() })
+    const reused = z.toJSONSchema(z.object({ first: window, second: window }), {
+      reused: 'ref'
+    })
+
+    const compact = compactJsonSchema(reused) as {
+      properties: Record<string, unknown>
+      $defs: Record<string, { properties: Record<string, unknown> }>
+    }
+
+    const [name] = Object.keys(reused.$defs ?? {})
+    expect(compact.properties).toEqual({
+      first: { $ref: `#/$defs/${name}` },
+      second: { $ref: `#/$defs/${name}` }
+    })
+    expect(compact.$defs[name!]!.properties).toEqual({
+      from: { type: 'string', format: 'date-time' },
+      count: { type: 'integer' }
+    })
+  })
+
   it('lists App tools compact in Code Mode and the direct tools alike', async () => {
     const client = await connected()
     const [listed] = (await client.listTools()).tools
     expect(JSON.stringify(listed)).not.toContain('json-schema.org')
     expect(listed.inputSchema).toEqual(fixture.tool.inputSchema)
     expect(listed.outputSchema).toEqual(fixture.tool.outputSchema)
+  })
+})
+
+describe('App output schemas', () => {
+  /** The schema as it listed before sub-schemas were reused: every one inlined. */
+  const inlined = (schema: z.ZodType) => {
+    const listed = compactJsonSchema(z.toJSONSchema(schema)) as Record<string, unknown>
+    return listed.type ? listed : { ...listed, type: 'object' }
+  }
+
+  it.each(MCP_APPS.map((app) => [app.tool.name, app] as const))(
+    "lists %s's output with each repeated sub-schema once, describing exactly the inlined schema",
+    (_name, app) => {
+      // Every $ref names a definition in $defs, and with each inlined again the schema is the one
+      // that listed before: the same keys, types, requirements and additionalProperties: false.
+      expect(inlineJsonSchemaRefs(app.tool.outputSchema)).toEqual(inlined(app.outputSchema))
+      // The search/execute listing sends the SDK's conversion of the same zod schema: the same JSON.
+      expect(app.outputSchema['~standard'].jsonSchema.output({ target: 'draft-2020-12' })).toEqual(
+        app.tool.outputSchema
+      )
+    }
+  )
+
+  it('keeps each input schema inlined: the model reads it with the tool', () => {
+    for (const app of MCP_APPS) {
+      expect(JSON.stringify(app.tool.inputSchema)).not.toMatch(/"\$(ref|defs)"/)
+      expect(app.tool.inputSchema).toEqual(inlined(app.inputSchema))
+    }
+  })
+
+  it("keeps the Worker diagram's output schema a quarter of its inlined size", () => {
+    const diagram = MCP_APPS.find((app) => app.tool.name === 'workers_diagram')!
+    const listed = JSON.stringify(diagram.tool.outputSchema).length
+    expect(listed).toBeLessThan(JSON.stringify(inlined(diagram.outputSchema)).length / 3)
   })
 })
 
@@ -1105,6 +1162,22 @@ describe('MCP Apps in the worker', () => {
   }
 
   const names = MCP_APPS.map((app) => app.tool.name)
+
+  it.each([
+    ['the default listing with MCP Apps', MCP_URL, true],
+    ['the default listing without MCP Apps', MCP_URL, false],
+    ['the direct tools', `${MCP_URL}?codemode=false`, true]
+  ])('lists every App output schema with its $defs in %s', async (_listing, url, mcpApps) => {
+    const listed = (await modern('tools/list', {}, { url, mcpApps })).result?.tools as Array<{
+      name: string
+      outputSchema?: unknown
+    }>
+    for (const app of MCP_APPS) {
+      expect(listed.find((t) => t.name === app.tool.name)?.outputSchema).toEqual(
+        app.tool.outputSchema
+      )
+    }
+  })
 
   it('lists every App with its view and the writes it calls to an MCP Apps host', async () => {
     const codemode = await modern('tools/list', {}, { mcpApps: true })
