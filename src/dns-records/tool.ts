@@ -1,6 +1,11 @@
 import { autoResolvedAccountId } from '../auth/account-access'
 import { tools as dnsRecordsTools } from '../generated/forge-mcp/dns/records/tools'
-import { ApiReadError, apiReader, isUnsupportedRead } from '../mcp-apps/api-read'
+import {
+  ApiReadError,
+  apiReader,
+  isUnsupportedRead,
+  UNSUPPORTED_READ_ERROR
+} from '../mcp-apps/api-read'
 import { defineMcpApp } from '../mcp-apps/define'
 import type { AppOutcome } from '../mcp-apps/define'
 import { appHtml } from './app-html.generated'
@@ -27,11 +32,12 @@ function readFailure(error: unknown, signal: AbortSignal): AppOutcome<DnsRecords
     throw error
   }
   if (error instanceof ApiReadError) {
-    return { ok: false, text: error.text, meta: error.result._meta }
+    return { ok: false, text: error.text, error: error.error, meta: error.result._meta }
   }
   if (isUnsupportedRead(error)) {
     return {
       ok: false,
+      error: UNSUPPORTED_READ_ERROR,
       text: 'Cloudflare returned DNS records this tool cannot read: over the 1 MB an App reads at once, or not a records list. Narrow the read with type, name or search.'
     }
   }
@@ -61,6 +67,7 @@ export const dnsRecordsApp = defineMcpApp({
     if (input.mail && filtered) {
       return {
         ok: false,
+        error: { kind: 'invalid_arguments' },
         text: 'mail reads the zone’s MX, SPF, DMARC and DKIM records, so it isn’t combined with type, name, search or proxied. Call without mail to filter, or with only zone (and account_id) for the mail records.'
       }
     }
@@ -73,7 +80,7 @@ export const dnsRecordsApp = defineMcpApp({
       return readFailure(error, signal)
     }
     if (!lookup.ok) {
-      return { ok: false, text: lookup.text }
+      return { ok: false, text: lookup.text, error: lookup.error }
     }
     const zone = { id: lookup.zone.id, name: lookup.zone.name.toLowerCase() }
 
@@ -103,6 +110,7 @@ export const dnsRecordsApp = defineMcpApp({
     if (input.name !== undefined && !name) {
       return {
         ok: false,
+        error: { kind: 'invalid_arguments' },
         text: `"${input.name}" is not a record name. Pass a label such as shop, @ for the apex, or the full name such as shop.${zone.name}.`
       }
     }

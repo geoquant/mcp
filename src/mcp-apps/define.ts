@@ -10,6 +10,8 @@ import { CLOUDFLARE_ICONS } from '../constants'
 import type { Connection } from '../api-permissions'
 import type { ScopeChallenge } from '../scope-challenge'
 import type { StaticResource } from '../skills/handlers'
+import { classified } from '../tool-errors'
+import type { ToolError } from '../tool-errors'
 import type { FormatToolResult } from '../truncate'
 import type { ApiReader } from './api-read'
 import { withCachedJsonSchema } from '../lib/isolate-json-schema'
@@ -103,10 +105,20 @@ export type AppToolCallRefusal = (
 // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- The generated tool's input schema owns these arguments.
 export type AppToolArguments = Record<string, unknown>
 
-/** What an App's collector returns: its validated result, or a tool error. */
+/**
+ * What an App's collector returns: its validated result, or a tool error. A
+ * tool error says why it failed (`error`, a fixed kind from `src/tool-errors.ts`
+ * and the status of the Cloudflare answer that failed it), which the metrics
+ * record and the client never sees.
+ */
 export type AppOutcome<Output> =
   | { readonly ok: true; readonly value: Output; readonly meta?: CallToolResult['_meta'] }
-  | { readonly ok: false; readonly text: string; readonly meta?: CallToolResult['_meta'] }
+  | {
+      readonly ok: false
+      readonly text: string
+      readonly error: ToolError
+      readonly meta?: CallToolResult['_meta']
+    }
 
 /** An App's tool and its HTML resource, served in both tool modes. */
 export interface McpApp {
@@ -371,15 +383,18 @@ export function defineMcpApp<Input extends z.ZodObject, Output extends z.ZodType
     async call(args, context, ctx) {
       const parsed = definition.input.safeParse(args)
       if (!parsed.success) {
-        return {
-          isError: true,
-          content: [
-            {
-              type: 'text',
-              text: `Invalid arguments for tool ${definition.name}: ${z.prettifyError(parsed.error)}`
-            }
-          ]
-        }
+        return classified(
+          {
+            isError: true,
+            content: [
+              {
+                type: 'text',
+                text: `Invalid arguments for tool ${definition.name}: ${z.prettifyError(parsed.error)}`
+              }
+            ]
+          },
+          'invalid_arguments'
+        )
       }
       const outcome = await definition.run(
         parsed.data,
@@ -391,7 +406,11 @@ export function defineMcpApp<Input extends z.ZodObject, Output extends z.ZodType
       const merged = outcome.meta || events ? { ...outcome.meta, ...events } : undefined
       const meta = merged ? { _meta: merged } : {}
       if (!outcome.ok) {
-        return { isError: true, content: [{ type: 'text', text: outcome.text }], ...meta }
+        return classified(
+          { isError: true, content: [{ type: 'text', text: outcome.text }], ...meta },
+          outcome.error.kind,
+          outcome.error.status
+        )
       }
       const output = definition.output.parse(outcome.value)
       // oxlint-disable-next-line quality/no-unsafe-dictionary-type, typescript/no-unsafe-type-assertion -- An App's output schema is a zod object, so its value is one.

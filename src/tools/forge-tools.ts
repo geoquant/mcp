@@ -422,8 +422,12 @@ async function callForgeTool(
   const isObject =
     body.kind === 'json' && typeof result === 'object' && result !== null && !Array.isArray(result)
   if (toolResult.isError) {
+    // A copy keeps the error's tag, so an App view's failed read is recorded by its kind too.
     return bodyAsStructuredContent && body.kind === 'json'
-      ? { ...toolResult, structuredContent: { status: response.status, body: result } }
+      ? taggedLike(
+          { ...toolResult, structuredContent: { status: response.status, body: result } },
+          toolResult
+        )
       : toolResult
   }
   if (bodyAsStructuredContent && isObject) {

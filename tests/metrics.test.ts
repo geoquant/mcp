@@ -918,4 +918,103 @@ describe('tool_call emission via the real worker', () => {
     expect(dp.blobs?.[10]).toBe('code_error')
     expect(dp.doubles?.[1]).toBe(0)
   })
+
+  describe('MCP App errors, by the kind the App tagged them with (AX-262)', () => {
+    const ZONE_ID = '0da42c8d2132a9ddaf714f9e7c920711'
+    const modes = [
+      [
+        'codemode, 2025-era',
+        (name: string, args: Record<string, unknown>) => mcpToolCallRequest(API_TOKEN, name, args)
+      ],
+      [
+        'codemode, 2026-07-28',
+        (name: string, args: Record<string, unknown>) =>
+          modernMcpRequest(API_TOKEN, 'tools/call', { name, arguments: args })
+      ],
+      [
+        'codemode, 2026-07-28 with MCP Apps',
+        (name: string, args: Record<string, unknown>) =>
+          modernMcpRequest(API_TOKEN, 'tools/call', { name, arguments: args }, { mcpApps: true })
+      ],
+      [
+        'direct tools',
+        (name: string, args: Record<string, unknown>) =>
+          modernMcpRequest(
+            API_TOKEN,
+            'tools/call',
+            { name, arguments: args },
+            {
+              url: `${MCP_URL}?codemode=false`
+            }
+          )
+      ]
+    ] as const
+
+    async function recorded(request: Request) {
+      mockIdentityProbe({ accounts: [{ id: ACCOUNT_ID, name: 'Acc' }] })
+      const writeSpy = vi.spyOn(env.MCP_METRICS, 'writeDataPoint')
+      const result = await parseMcpResult(await exports.default.fetch(request))
+      expect(result.result?.isError).toBe(true)
+      // The last tool_call: a test may record several.
+      const dp = (writeSpy.mock.calls as unknown[][])
+        .map(
+          (args) =>
+            args[0] as { indexes?: string[]; blobs?: Array<string | null>; doubles?: number[] }
+        )
+        .filter((point) => point?.indexes?.[0] === 'tool_call')
+        .at(-1)!
+      writeSpy.mockClear()
+      return { tool: dp.blobs?.[3], kind: dp.blobs?.[10], doubles: dp.doubles?.slice(0, 2) }
+    }
+
+    it.each(modes)('records an App’s own check in %s', async (_, request) => {
+      expect(await recorded(request('dns_records', { zone: 'localhost' }))).toEqual({
+        tool: 'dns_records',
+        kind: 'invalid_arguments',
+        doubles: [-1, 0]
+      })
+      expect(
+        await recorded(request('d1_studio', { database_id: 'db-1', sql: 'DELETE FROM users' }))
+      ).toEqual({ tool: 'd1_studio', kind: 'policy_refused', doubles: [-1, 0] })
+    })
+
+    it.each(modes)(
+      'records an App read Cloudflare failed, with its status, in %s',
+      async (_, request) => {
+        server.use(
+          http.get(`${API_BASE}/accounts/${ACCOUNT_ID}/workers/scripts/:name/settings`, () =>
+            HttpResponse.json(cfError([{ code: 1000, message: 'Unavailable' }]), { status: 503 })
+          )
+        )
+        expect(
+          await recorded(request('workers_diagram', { script_name: 'w', account_id: ACCOUNT_ID }))
+        ).toEqual({ tool: 'workers_diagram', kind: 'api_5xx', doubles: [-1, 503] })
+      }
+    )
+
+    it('records a view’s own read (app-only, codemode) that Cloudflare refused, and one the App refused', async () => {
+      server.use(
+        http.get(`${API_BASE}/zones/${ZONE_ID}/dns_records`, () =>
+          HttpResponse.json(cfError([{ code: 10000, message: 'Authentication error' }]), {
+            status: 403
+          })
+        )
+      )
+      const view = (args: Record<string, unknown>) =>
+        modernMcpRequest(
+          API_TOKEN,
+          'tools/call',
+          { name: 'dns_records_list', arguments: args },
+          { mcpApps: true }
+        )
+      expect(await recorded(view({ path: { zone_id: ZONE_ID } }))).toEqual({
+        tool: 'dns_records_list',
+        kind: 'refused_other',
+        doubles: [-1, 403]
+      })
+      expect(
+        await recorded(view({ path: { zone_id: ZONE_ID }, query: { per_page: 5000 } }))
+      ).toEqual({ tool: 'dns_records_list', kind: 'policy_refused', doubles: [-1, 0] })
+    })
+  })
 })

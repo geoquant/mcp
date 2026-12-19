@@ -7,6 +7,7 @@
 import { z } from 'zod'
 import { ApiReadError } from '../mcp-apps/api-read'
 import type { ApiReader } from '../mcp-apps/api-read'
+import type { ToolError } from '../tool-errors'
 import { DNS_RECORD_TYPES, MAIL_ROLES, MAX_RECORDS } from './contract'
 import type { DnsReadStop, DnsRecord, DnsRecordsResult, MailRole } from './contract'
 import { DnsListBody, isSpf, toDnsRecord } from './records'
@@ -107,8 +108,8 @@ export function fullRecordName(name: string, zoneName: string): string | undefin
 const recordsPath = (zoneId: string, query: Record<string, string>) =>
   `/zones/${encodeURIComponent(zoneId)}/dns_records?${new URLSearchParams(query).toString()}`
 
-/** How a zone lookup ended: the zone, or the tool error that tells the model what to do. */
-export type ZoneLookup = { ok: true; zone: Zone } | { ok: false; text: string }
+/** How a zone lookup ended: the zone, or the tool error that tells the model what to do, and why it failed. */
+export type ZoneLookup = { ok: true; zone: Zone } | { ok: false; text: string; error: ToolError }
 
 /**
  * Find the zone by ID or by name. A name in more than one of the session's
@@ -131,6 +132,8 @@ export async function lookupZone(
       if (error instanceof ApiReadError && (error.status === 404 || error.status === 400)) {
         return {
           ok: false,
+          // Cloudflare's own answer, as the direct tools record it.
+          error: error.error,
           text: `No zone with ID ${id} is visible to this connection. Pass the zone's domain name instead, or list the zones with GET /zones.`
         }
       }
@@ -139,6 +142,8 @@ export async function lookupZone(
     if (explicitAccount && accountId && found.account && found.account.id !== accountId) {
       return {
         ok: false,
+        // The zone ID and account_id the caller passed contradict each other.
+        error: { kind: 'invalid_arguments' },
         text: `Zone ${found.name} (${found.id}) is in account ${found.account.id}, not ${accountId}. Omit account_id when passing a zone ID.`
       }
     }
@@ -148,6 +153,7 @@ export async function lookupZone(
   if (!name || !name.includes('.')) {
     return {
       ok: false,
+      error: { kind: 'invalid_arguments' },
       text: `"${zone}" is not a domain name or zone ID. Pass zone as the domain, such as example.com, or the 32-character zone ID.`
     }
   }
@@ -165,6 +171,8 @@ export async function lookupZone(
       : ''
     return {
       ok: false,
+      // Cloudflare answered the lookup; no zone has the name passed, most often a record's name passed as zone.
+      error: { kind: 'invalid_arguments' },
       text: `No zone named ${name} is visible to this connection${accountId ? ` in account ${accountId}` : ''}.${record} GET /zones lists the zones it can read.`
     }
   }
@@ -174,6 +182,8 @@ export async function lookupZone(
       .join('\n')
     return {
       ok: false,
+      // As execute and the direct tools name a call that needs one of several accounts.
+      error: { kind: 'needs_account' },
       text: `${name} is a zone in ${zones.length} accounts. Pass account_id with one of them, or pass the zone ID:\n${accounts}`
     }
   }

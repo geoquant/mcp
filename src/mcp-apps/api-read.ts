@@ -16,6 +16,8 @@ import { getPermissionPaths } from '../isolate-cache'
 import { rateLimitHint } from '../rate-limit'
 import { apiCallResult } from '../tools/api-call-result'
 import { WWW_AUTHENTICATE_META_KEY } from '../scope-challenge'
+import { apiFailureKind, classified, refusalKind, toolErrorOf } from '../tool-errors'
+import type { ToolError } from '../tool-errors'
 import { truncateResponse } from '../truncate'
 import { fetchWithRetry } from '../utils/fetch-retry'
 import type { AppContext } from './define'
@@ -45,6 +47,14 @@ export class ApiReadError extends Error {
   ) {
     super('Cloudflare API read refused or failed')
   }
+  /**
+   * Why the read failed, for metrics: the kind its tool error is tagged with
+   * (`apiCallResult` tags every refusal and failed answer, and this module the
+   * rest), with the status it reports.
+   */
+  get error(): ToolError {
+    return toolErrorOf(this.result) ?? { kind: 'other' }
+  }
   /** The tool error's text. */
   get text(): string {
     const text = this.result.content.find((c) => c.type === 'text')
@@ -72,6 +82,25 @@ export class ApiReadUnsupported extends Error {}
 export function isUnsupportedRead(error: unknown): boolean {
   // oxlint-disable-next-line @nkzw/no-instanceof -- Reads report these failures through their error classes.
   return error instanceof ApiReadUnsupported || error instanceof z.ZodError
+}
+
+/**
+ * The kind of an answer an App can't use ({@link isUnsupportedRead}): Cloudflare
+ * answered, but more than an App reads or not in the shape it reads, as the
+ * direct tools classify an App read over the limit.
+ */
+export const UNSUPPORTED_READ_ERROR: ToolError = { kind: 'api_other' }
+
+/**
+ * Why a read failed, for metrics: an {@link ApiReadError}'s kind and status, or
+ * {@link UNSUPPORTED_READ_ERROR} for an answer the App can't use. `undefined`
+ * for anything else, which the caller rethrows.
+ */
+export function readErrorOf(error: unknown): ToolError | undefined {
+  if (error instanceof ApiReadError) {
+    return error.error
+  }
+  return isUnsupportedRead(error) ? UNSUPPORTED_READ_ERROR : undefined
 }
 
 /**
@@ -309,7 +338,11 @@ export function apiReader(
       }
       const why = error instanceof Error ? error.message : String(error)
       const text = `Cloudflare API error: ${init.method} ${new URL(base + path).pathname.slice(basePath.length)} failed before Cloudflare answered: ${why}`
-      throw new ApiReadError({ isError: true, content: [{ type: 'text', text }] }, 0)
+      // No answer, so no status: the direct tools record a request that throws as `internal` too.
+      throw new ApiReadError(
+        classified({ isError: true, content: [{ type: 'text', text }] }, 'internal'),
+        0
+      )
     }
   }
 
@@ -438,8 +471,17 @@ export function apiReader(
       if (challenge) {
         result._meta = { [WWW_AUTHENTICATE_META_KEY]: [challenge] }
       }
-      // GraphQL refuses with 200 and `data: null`: reported as the 403 it explains.
-      throw new ApiReadError(result, refused ? 403 : response.status)
+      // GraphQL refuses with 200 and `data: null`: reported as the 403 it explains. Any other
+      // error is a failed answer, by its status (a 200 with errors is `api_other`), as in `execute`.
+      const status = refused ? 403 : response.status
+      throw new ApiReadError(
+        classified(
+          result,
+          authorization ? refusalKind(authorization.kind) : apiFailureKind(response.status),
+          status
+        ),
+        status
+      )
     }
   }
 }
