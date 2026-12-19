@@ -62,6 +62,14 @@ function serverOptionsFromUrl(url: string): ServerOptions {
   return truncate === null ? options : { ...options, truncateToolResult: truncate !== 'false' }
 }
 
+/**
+ * `/mcp?read_only=true` asks for a read-only connection: only exactly `true`
+ * does. `createServer` applies it in codemode only; see `RequestContext.readOnly`.
+ */
+function readOnlyFromUrl(url: string): boolean {
+  return new URL(url).searchParams.get('read_only') === 'true'
+}
+
 /** `/mcp?scopeChallenge=http|tool` overrides the client's challenge delivery, for testing a client. */
 function challengeDeliveryOverride(url: string): ClientBehavior['scopeChallenge'] | undefined {
   const value = new URL(url).searchParams.get('scopeChallenge')
@@ -297,6 +305,7 @@ export async function handleAuthenticatedMcpRequest(
       protocolVersion: protocolVersionHeader(request.headers.get('MCP-Protocol-Version'))
     },
     mcpApps,
+    ...(readOnlyFromUrl(request.url) && { readOnly: true }),
     ...(env && {
       events: {
         env,

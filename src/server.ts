@@ -10,7 +10,12 @@ import { MCP_APP_RESOURCES, registerMcpApps } from './mcp-apps/registry'
 import { MCP_APPS_EXTENSION_ID } from './mcp-apps/capability'
 import { attachMetrics } from './metrics'
 import type { RequestClient } from './metrics'
-import { CODE_MODE_INSTRUCTIONS, DIRECT_TOOLS_INSTRUCTIONS, SERVER_INFO } from './constants'
+import {
+  CODE_MODE_INSTRUCTIONS,
+  DIRECT_TOOLS_INSTRUCTIONS,
+  READ_ONLY_CODE_MODE_INSTRUCTIONS,
+  SERVER_INFO
+} from './constants'
 import { formatterFor, stringifyResponse, truncateResponse } from './truncate'
 import type { AuthProps } from './auth/types'
 import { registerEventMethods } from './events/methods'
@@ -74,11 +79,27 @@ export interface RequestContext {
    * `false`.
    */
   readonly mcpApps?: boolean
+  /**
+   * Whether the client asked for a read-only connection (`?read_only=true`).
+   * Codemode only, and ignored with the direct tools: `execute` is listed as
+   * read-only and its `GlobalOutbound` sends only reads (`src/read-only.ts`),
+   * and the instructions say nothing about changing resources. Defaults to
+   * `false`.
+   */
+  readonly readOnly?: boolean
 }
 
 /** A request whose credential can't step up and that serves no events, e.g. in tests. */
 export function directRequestContext(): RequestContext {
   return { connection: DIRECT_CONNECTION, scopeChallenge: new ScopeChallenge(undefined) }
+}
+
+/** The server's `instructions`: codemode or the direct tools, read-only or not (`src/constants.ts`). */
+function instructionsFor(codemode: boolean, readOnly: boolean): string {
+  if (!codemode) {
+    return DIRECT_TOOLS_INSTRUCTIONS
+  }
+  return readOnly ? READ_ONLY_CODE_MODE_INSTRUCTIONS : CODE_MODE_INSTRUCTIONS
 }
 
 /**
@@ -101,16 +122,19 @@ export function createServer(
     scopeChallenge,
     events,
     client,
-    mcpApps = false
+    mcpApps = false,
+    readOnly: readOnlyRequested = false
   }: RequestContext = directRequestContext()
 ): McpServer {
+  const readOnly = codemode && readOnlyRequested
   const requestClient: RequestClient = {
     ...client,
     mode: codemode ? 'codemode' : 'direct',
-    connection: connection.kind
+    connection: connection.kind,
+    ...(readOnly && { readOnly: true })
   }
   const server = new McpServer(SERVER_INFO, {
-    instructions: codemode ? CODE_MODE_INSTRUCTIONS : DIRECT_TOOLS_INSTRUCTIONS,
+    instructions: instructionsFor(codemode, readOnly),
     cacheHints: CACHE_HINTS
   })
   // Before any tool is registered, so every tools/call result is repaired.
@@ -147,7 +171,16 @@ export function createServer(
   attachMetrics(server, props, requestClient)
   registerDocsTool(server)
   registerSearchTool(server, truncateToolResult)
-  registerExecuteTool(server, props, truncateToolResult, connection, scopeChallenge, requestClient)
+  const executeOptions = { readOnly }
+  registerExecuteTool(
+    server,
+    props,
+    truncateToolResult,
+    connection,
+    scopeChallenge,
+    requestClient,
+    executeOptions
+  )
   registerWhoamiTool(server, props)
   registerSubmitFeedbackTool(server, props, requestClient)
   // Without MCP Apps, the Apps' tools are plain tools whose JSON text result is

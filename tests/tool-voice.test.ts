@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { CODE_MODE_INSTRUCTIONS, DIRECT_TOOLS_INSTRUCTIONS } from '../src/constants'
+import {
+  CODE_MODE_INSTRUCTIONS,
+  DIRECT_TOOLS_INSTRUCTIONS,
+  READ_ONLY_CODE_MODE_INSTRUCTIONS
+} from '../src/constants'
+import { READ_ONLY_EXECUTE_TOOL_DESCRIPTION } from '../src/tools/execute'
 import { docsToolDescription } from '../src/tools/docs-search'
 import { TRUNCATE_ARGUMENT_DESCRIPTION } from '../src/truncate'
 
@@ -52,11 +57,18 @@ describe('truncate argument description', () => {
 describe('server instructions', () => {
   it.each([
     ['Code Mode', CODE_MODE_INSTRUCTIONS],
-    ['direct tools', DIRECT_TOOLS_INSTRUCTIONS]
+    ['direct tools', DIRECT_TOOLS_INSTRUCTIONS],
+    ['a read-only connection', READ_ONLY_CODE_MODE_INSTRUCTIONS]
   ])('do not address the model in %s', (_mode, instructions) => {
     for (const pattern of ADDRESSES_THE_MODEL) {
       expect(instructions).not.toMatch(pattern)
     }
     expect(instructions).not.toMatch(/\bUse `/)
+  })
+})
+
+describe('read-only execute description', () => {
+  it.each(ADDRESSES_THE_MODEL)('does not address the model: %s', (pattern) => {
+    expect(READ_ONLY_EXECUTE_TOOL_DESCRIPTION).not.toMatch(pattern)
   })
 })

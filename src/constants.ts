@@ -79,6 +79,12 @@ const REFUSALS = 'A refused call explains why and names the scope or permission 
 
 export const CODE_MODE_INSTRUCTIONS = `${SERVER_SCOPE} \`search\` finds endpoints in the OpenAPI spec, and \`execute\` runs JavaScript that calls them. \`docs\` searches the documentation. ${REFUSALS}`
 
+/**
+ * {@link CODE_MODE_INSTRUCTIONS} for a read-only connection (`?read_only=true`), which says
+ * nothing about changing resources: `execute` only reads there.
+ */
+export const READ_ONLY_CODE_MODE_INSTRUCTIONS = `${SERVER_SCOPE} \`search\` finds endpoints in the OpenAPI spec, and \`execute\` runs JavaScript that reads from them. This connection is read-only. \`docs\` searches the documentation. ${REFUSALS}`
+
 export const DIRECT_TOOLS_INSTRUCTIONS = `${SERVER_SCOPE} One tool per API operation, named by product and operation, with arguments in \`path\`, \`query\`, \`headers\` and \`body\`. \`docs\` searches the documentation. ${REFUSALS}`
 
 /**
@@ -113,6 +119,42 @@ interface CloudflareRequestOptions {
 // bare (the spec's response schema shows which). Non-JSON responses are text, or a Uint8Array for
 // binary content (images, PDFs, archives). Bytes in the value your code returns appear as
 // { base64, byteLength }. A failed request throws.
+interface CloudflareEnvelope<T = unknown> {
+  success: boolean;
+  errors: Array<{ code: number; message: string }>;
+  messages: Array<{ code: number; message: string }>;
+  result: T;
+  result_info?: { page: number; per_page: number; total_pages: number; count: number; total_count: number };
+}
+
+declare const cloudflare: {
+  request<T = CloudflareEnvelope>(options: CloudflareRequestOptions): Promise<T>;
+};
+
+declare const accountId: string;
+`
+
+/**
+ * {@link CLOUDFLARE_TYPES} for a read-only connection: the methods it sends, and no asset upload
+ * authorization or request bodies other than a GraphQL query.
+ */
+export const CLOUDFLARE_READ_ONLY_TYPES = `
+interface CloudflareRequestOptions {
+  // POST only for GraphQL Analytics queries: { method: "POST", path: "/graphql", body: { query, variables } }.
+  method: "GET" | "HEAD" | "POST";
+  path: string;
+  query?: Record<string, string | number | boolean | undefined>;
+  // Request headers the endpoint declares, such as { "cf-r2-jurisdiction": "eu" } for an R2 bucket
+  // in a jurisdiction.
+  headers?: Record<string, string>;
+  // The GraphQL request, sent as JSON.
+  body?: unknown;
+}
+
+// The response body as the API sends it. Most APIs wrap it in this envelope; a few send their JSON
+// bare (the spec's response schema shows which). Non-JSON responses are text, or a Uint8Array for
+// binary content (images, PDFs, archives). Bytes in the value your code returns appear as
+// { base64, byteLength }. GraphQL answers { data, errors? }. A failed request throws.
 interface CloudflareEnvelope<T = unknown> {
   success: boolean;
   errors: Array<{ code: number; message: string }>;

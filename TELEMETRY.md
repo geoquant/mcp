@@ -14,6 +14,7 @@ Telemetry lets us find bugs and see how the server's tools are used across all c
   - The MCP protocol version (e.g. `2026-07-28`)
   - Whether the connection uses Code Mode or the direct tools (`?codemode=false`)
   - Whether the connection uses OAuth or an API token
+  - Whether the connection is read-only (`?read_only=true`)
   - When the call failed: a fixed label for why (e.g. `refused_missing_scope`, `rate_limited`, `code_error`) and the HTTP status of the Cloudflare API answer that failed it
   - Your Cloudflare user ID, when you connect with OAuth or a user API token. Calls made with an account API token have no user ID.
 - For each Cloudflare API request a tool call sends:
