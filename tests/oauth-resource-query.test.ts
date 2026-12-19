@@ -33,6 +33,18 @@ describe('OAuth with the configured MCP URL as the resource', () => {
     expect(listed.result?.tools?.map((tool) => tool.name)).toContain('whoami')
   })
 
+  it('authorizes a client that names /mcp?read_only=true and the token gets the read-only connection', async () => {
+    await seedSpec({})
+    const url = `${MCP_URL}?read_only=true`
+    const token = await connectWithOAuth(['user:read', 'account:read'], undefined, url)
+
+    const listed = await parseMcpResult(
+      await exports.default.fetch(new Request(url, mcpToolListRequest(token)))
+    )
+    const execute = listed.result?.tools?.find((tool) => tool.name === 'execute')
+    expect(execute?.annotations).toMatchObject({ readOnlyHint: true, destructiveHint: false })
+  })
+
   it('still rejects a resource this server does not host', async () => {
     await expect(
       connectWithOAuth(['user:read', 'account:read'], undefined, 'https://evil.example/mcp')

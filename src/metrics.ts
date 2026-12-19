@@ -36,6 +36,9 @@
  * A successful call leaves both out. Events written before these fields
  * existed leave them empty. The OAuth client ID is left out: a registered one
  * is a stable per-installation ID, and blob5–blob7 already name the client.
+ *   blob12  = `read_only` on a read-only connection (`?read_only=true`,
+ *             codemode only), which then fills blob11 with null on success;
+ *             any other call leaves it out.
  *
  * `response_schema_mismatch` (a direct-tool response that doesn't match its
  * OpenAPI response schema, see `src/response-validation.ts`) adds:
@@ -259,7 +262,12 @@ export interface ToolCallClient {
   readonly protocol: string
   readonly mode: 'codemode' | 'direct'
   readonly connection: 'oauth' | 'direct'
+  /** A read-only connection (`?read_only=true`, codemode only); absent otherwise. */
+  readonly readOnly?: true
 }
+
+/** `tool_call`'s blob12 on a read-only connection. */
+const READ_ONLY_BLOB = 'read_only'
 
 export class ToolCall extends MetricsEvent {
   constructor(
@@ -293,7 +301,9 @@ export class ToolCall extends MetricsEvent {
           blob9: client?.mode,
           blob10: client?.connection
         }),
-        ...(failed && { blob11: failed.kind })
+        ...(failed && { blob11: failed.kind }),
+        // Only a read-only connection has blob12, so blob11 is filled before it.
+        ...(client?.readOnly && { blob11: failed?.kind, blob12: READ_ONLY_BLOB })
       }),
       doubles: this.mapDoubles({
         double1: this.toolCall.errorCode,
@@ -538,6 +548,8 @@ function userIdFromProps(props?: AuthProps): string | undefined {
 export interface RequestClient {
   readonly mode: ToolCallClient['mode']
   readonly connection: ToolCallClient['connection']
+  /** A read-only connection (`?read_only=true`, codemode only). */
+  readonly readOnly?: true
   /** The User-Agent's first product token, from {@link userAgentProduct}. */
   readonly userAgent?: string
   /** The `MCP-Protocol-Version` header, from {@link protocolVersionHeader}. */
@@ -617,7 +629,8 @@ export function toolCallClient(request: RequestClient, ctx?: ServerContext): Too
     userAgent: request.userAgent,
     protocol,
     mode: request.mode,
-    connection: request.connection
+    connection: request.connection,
+    ...(request.readOnly && { readOnly: true })
   }
 }
 

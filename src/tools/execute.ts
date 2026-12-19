@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { withCachedJsonSchema } from '../lib/isolate-json-schema'
 import { env, exports, WorkerEntrypoint } from 'cloudflare:workers'
 import type { McpServer } from '@modelcontextprotocol/server'
-import { CLOUDFLARE_TYPES } from '../constants'
+import { CLOUDFLARE_READ_ONLY_TYPES, CLOUDFLARE_TYPES } from '../constants'
 import { formatterFor, TRUNCATE_ARGUMENT_DESCRIPTION } from '../truncate'
 import { fetchWithRetry } from '../utils/fetch-retry'
 import { formatError } from '../utils/errors'
@@ -32,6 +32,7 @@ import {
 import { policyRefusalHint, sameSubscription, subscriptionCreate } from '../policy-guards'
 import type { SubscriptionKey } from '../policy-guards'
 import { assetUploadAuthorization } from '../asset-upload-token'
+import { readOnlyRefusal } from '../read-only'
 import {
   DECLINED_HINT,
   NEEDS_CONFIRMATION_HEADER,
@@ -155,6 +156,8 @@ type GlobalOutboundProps = {
   run: ApiRun
   /** The subscription the user confirmed for this run, the one chargeable write it may send. */
   confirmedSubscription?: SubscriptionKey
+  /** The connection is read-only (`?read_only=true`): only reads are sent (`src/read-only.ts`). */
+  readOnly?: true
 }
 
 /**
@@ -193,6 +196,14 @@ export class GlobalOutbound extends WorkerEntrypoint<Env, GlobalOutboundProps> {
         { status: 403, headers: { [NOT_SENT_HEADER]: '1', [ERROR_KIND_HEADER]: 'policy_refused' } }
       )
     }
+    // Before the policy guards and credentials: a read-only connection sends no write at all.
+    const readOnlyHint = this.ctx.props.readOnly && (await readOnlyRefusal(request, path))
+    if (readOnlyHint) {
+      return Response.json(
+        { success: false, errors: [{ message: readOnlyHint }], messages: [], result: null },
+        { status: 403, headers: { [NOT_SENT_HEADER]: '1', [ERROR_KIND_HEADER]: 'policy_refused' } }
+      )
+    }
     const policyHint = await policyRefusalHint(request, this.ctx.props.confirmedSubscription)
     if (policyHint) {
       // A subscription is sent once the user confirms it: name it, so the host can ask.
@@ -228,9 +239,13 @@ export class GlobalOutbound extends WorkerEntrypoint<Env, GlobalOutboundProps> {
       ...[...request.headers].filter(([name]) => name.toLowerCase() !== 'authorization'),
       ['Authorization', `Bearer ${upload?.token ?? apiToken}`]
     ])
+    // A read-only connection's GraphQL POST is not sent on to wherever a redirect points.
+    const manualRedirects =
+      upload !== undefined ||
+      (this.ctx.props.readOnly === true && request.method !== 'GET' && request.method !== 'HEAD')
     const authedRequest = new Request(request, {
       headers,
-      redirect: upload ? 'manual' : request.redirect
+      redirect: manualRedirects ? 'manual' : request.redirect
     })
     // No 429 is retried here: the sandbox waits out rate limits, where the wait
     // holds back the run's other requests and counts against its wait budget.
@@ -239,7 +254,7 @@ export class GlobalOutbound extends WorkerEntrypoint<Env, GlobalOutboundProps> {
       retryRateLimited: false,
       ...(upload && { maxRetries: 0 })
     })
-    if (upload && [301, 302, 303, 307, 308].includes(response.status)) {
+    if (manualRedirects && [301, 302, 303, 307, 308].includes(response.status)) {
       const redirectHeaders = new Headers(response.headers)
       redirectHeaders.delete('Location')
       return new Response(response.body, { status: response.status, headers: redirectHeaders })
@@ -274,7 +289,8 @@ async function runExecute(
   unresolvedAccountMessage: string,
   connection: Connection,
   run: ApiRun,
-  confirmedSubscription?: SubscriptionKey
+  confirmedSubscription?: SubscriptionKey,
+  readOnly = false
 ): Promise<Execution> {
   const apiBase = env.CLOUDFLARE_API_BASE
   const workerId = `cloudflare-api-${crypto.randomUUID()}`
@@ -299,7 +315,8 @@ async function runExecute(
         fetchWithRetryCaller: 'codemode_execute_tool_call',
         connection,
         run,
-        ...(confirmedSubscription && { confirmedSubscription })
+        ...(confirmedSubscription && { confirmedSubscription }),
+        ...(readOnly && { readOnly: true })
       }
     }),
     mainModule: 'worker.js',
@@ -812,6 +829,48 @@ async () => {
   return cloudflare.request({ method: "PUT", path: \`/accounts/\${accountId}/workers/scripts/my-worker\`, body: form });
 }`
 
+/**
+ * The `execute` description for a read-only connection (`?read_only=true`):
+ * the same facts about reading, with the read-only types, and nothing about
+ * changing resources, subscriptions, asset uploads or the Worker upload example.
+ */
+export const READ_ONLY_EXECUTE_TOOL_DESCRIPTION = `Runs JavaScript that reads from the Cloudflare API. This connection is read-only: GET and HEAD requests, and GraphQL Analytics queries (POST /graphql), are sent; any other request throws with HTTP 403 and is not sent. Endpoints and their parameters come from the 'search' tool; this tool calls them with cloudflare.request().
+
+The code is an async arrow function, and its return value is the result.
+
+Available in the code:
+${CLOUDFLARE_READ_ONLY_TYPES}
+// accountId is the account_id tool argument when given, otherwise the session's account when it is authorized for exactly one. Reading it when neither applies throws an error.
+
+account_id selects the account when the session has access to more than one. ${ACCOUNT_DISCOVERY_DESCRIPTION}
+
+A failed request throws an Error with the method, path, HTTP status and Cloudflare's errors. For HTTP 401/403, it also names the permission the endpoint needs. Requests are paced near a rate limit. After HTTP 429 the error gives how long Cloudflare asks to wait, and until then requests under the same limit throw without being sent. fetch() reaches only the Cloudflare API. A request to any other URL gets HTTP 403 and is not sent.
+
+Example: a zone's DNS records and the last day's requests:
+async () => {
+  const zones = await cloudflare.request({ method: "GET", path: "/zones", query: { per_page: 1 } });
+  const zone = zones.result[0];
+  const records = await cloudflare.request({ method: "GET", path: \`/zones/\${zone.id}/dns_records\` });
+  const since = new Date(Date.now() - 86400000).toISOString();
+  const analytics = await cloudflare.request({
+    method: "POST",
+    path: "/graphql",
+    body: { query: \`{ viewer { zones(filter: { zoneTag: "\${zone.id}" }) { httpRequests1hGroups(limit: 24, filter: { datetime_geq: "\${since}" }) { sum { requests } } } } }\` }
+  });
+  return { zone: zone.name, records: records.result.length, analytics: analytics.data };
+}`
+
+/** What a read-only connection lists for `execute` over the default description and annotations. */
+const READ_ONLY_EXECUTE_METADATA = {
+  description: READ_ONLY_EXECUTE_TOOL_DESCRIPTION,
+  annotations: {
+    title: 'Cloudflare API Code Executor',
+    readOnlyHint: true,
+    openWorldHint: true,
+    destructiveHint: false
+  }
+}
+
 const ACCOUNT_ID_PARAM_DESCRIPTION =
   'Cloudflare account ID to run against. Optional when the session is authorized for exactly one account, and for account-independent calls such as GET /accounts.'
 
@@ -843,7 +902,8 @@ export function registerExecuteTool(
   truncateByDefault: boolean,
   connection: Connection,
   scopeChallenge: ScopeChallenge,
-  requestClient: RequestClient
+  requestClient: RequestClient,
+  { readOnly = false }: { readonly readOnly?: boolean } = {}
 ): void {
   const apiToken = props.accessToken
 
@@ -858,7 +918,8 @@ export function registerExecuteTool(
         readOnlyHint: false,
         openWorldHint: true,
         destructiveHint: true
-      }
+      },
+      ...(readOnly && READ_ONLY_EXECUTE_METADATA)
     },
     async ({ code, account_id, truncate }, ctx) => {
       try {
@@ -881,7 +942,8 @@ export function registerExecuteTool(
           missingAccountMessage(props, ACCOUNT_DISCOVERY_GUIDANCE),
           connection,
           await startApiRun('execute', toolCallClient(requestClient, ctx), props),
-          confirmed
+          confirmed,
+          readOnly
         )
         const caughtSubscription =
           execution.ok && canConfirm(ctx)
