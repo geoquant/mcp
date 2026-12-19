@@ -16,6 +16,7 @@ import { MCP_URL, mcpToolCallRequest, modernMcpRequest, parseMcpResult } from '.
 import { connectWithOAuth } from './helpers/oauth'
 import { clearSpec } from './helpers/spec'
 import released from './fixtures/dns-records-output-schema.json'
+import { expectListedOutputSchemaAccepts, inlineJsonSchemaRefs } from './helpers/app-output-schema'
 import { server } from './setup/msw'
 
 const ACCOUNT = '023e105f4ecef8ad9ca31a8372d0c353'
@@ -159,7 +160,10 @@ async function call(
       { url, mcpApps }
     )
   )
-  return ((await parseMcpResult(response)) as { result: CallResult }).result
+  const { result } = (await parseMcpResult(response)) as { result: CallResult }
+  // Every result this file gets must still pass the outputSchema tools/list lists, $refs resolved.
+  expectListedOutputSchemaAccepts('dns_records', result)
+  return result
 }
 
 const textOf = (result: CallResult) => result.content?.[0]?.text ?? ''
@@ -923,7 +927,11 @@ describe('structuredContent and the released outputSchema (Claude validates agai
       modernMcpRequest(TOKEN, 'tools/list', {}, { mcpApps: true })
     )
     const tools = ((await parseMcpResult(listed)) as { result: { tools: Tool[] } }).result.tools
-    expect(tools.find((t) => t.name === 'dns_records')!.outputSchema).toEqual(released)
+    const schema = tools.find((t) => t.name === 'dns_records')!.outputSchema
+    // The listing writes a sub-schema used twice once, under $defs (zod's reused: 'ref'). With each $ref
+    // inlined again it is the released schema exactly: the same keys, types and requirements, nothing loosened.
+    expect(schema).toHaveProperty('$defs')
+    expect(inlineJsonSchemaRefs(schema)).toEqual(released)
   })
 })
 

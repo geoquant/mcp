@@ -12,12 +12,17 @@ import { isolate } from './isolate'
  * @param schema - A schema defined once at module scope, never per request.
  * @param post - Applied to each conversion once, before it is cached, such as
  *   `compactJsonSchema` for an MCP App's listed schemas. Defaults to none.
+ * @param libraryOptions - zod's own conversion options, such as
+ *   `{ reused: 'ref' }` for an MCP App's output schema, under any the caller
+ *   passes. Defaults to none.
  * @returns The same schema, with its JSON Schema conversion cached.
  */
 export function withCachedJsonSchema<T extends z.ZodType>(
   schema: T,
   // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- A JSON Schema holds arbitrary keywords, as the SDK's converter returns it.
-  post: (json: Record<string, unknown>) => Record<string, unknown> = (json) => json
+  post: (json: Record<string, unknown>) => Record<string, unknown> = (json) => json,
+  // oxlint-disable-next-line quality/no-unsafe-dictionary-type -- zod's conversion options, passed through as the converter takes them.
+  libraryOptions: Record<string, unknown> = {}
 ): T {
   const standard = schema['~standard']
   const { jsonSchema } = standard
@@ -29,7 +34,13 @@ export function withCachedJsonSchema<T extends z.ZodType>(
     (options: Parameters<typeof jsonSchema.input>[0]): Record<string, unknown> =>
       converted.getOrSet(
         `${io}:${options.target}:${JSON.stringify(options.libraryOptions ?? {})}`,
-        () => post(jsonSchema[io](options))
+        () =>
+          post(
+            jsonSchema[io]({
+              ...options,
+              libraryOptions: { ...libraryOptions, ...options.libraryOptions }
+            })
+          )
       )
   schema['~standard'] = {
     ...standard,

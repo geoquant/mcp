@@ -276,14 +276,28 @@ export function compactJsonSchema<T>(schema: T): T {
 }
 
 /**
+ * How an App's output schema is converted: a sub-schema used more than once
+ * (the Worker diagram's coverage entry, D1 Studio's column list) is written
+ * once under `$defs` and pointed at with `$ref`, not inlined at every use.
+ * The Worker diagram's listed output schema goes from ~41 KB to ~10 KB. It
+ * describes exactly the same results: `tests/mcp-apps.test.ts` inlines the
+ * references again and compares. Input schemas stay inlined: the model reads
+ * them with the tool, and they repeat little.
+ */
+export const OUTPUT_JSON_SCHEMA_OPTIONS = { reused: 'ref' } as const
+
+/**
  * A tool's input or output schema as clients list it: always a JSON Schema
  * object. An output that is a union of objects (one per result `kind`) lists
  * as `anyOf` with no root `type`, which MCP requires to be `object`, so it is
  * added: every branch is an object, so it narrows nothing.
  */
-function listedJsonSchema(schema: z.ZodType): Tool['inputSchema'] {
+function listedJsonSchema(
+  schema: z.ZodType,
+  options: { readonly reused?: 'ref' } = {}
+): Tool['inputSchema'] {
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- An App's input and output are zod objects or unions of them, so their JSON Schema is an object schema.
-  return asListed(z.toJSONSchema(schema) as Tool['inputSchema'])
+  return asListed(z.toJSONSchema(schema, options) as Tool['inputSchema'])
 }
 
 /** {@link compactJsonSchema}, with the root `type: object` a union of objects leaves out. */
@@ -330,7 +344,7 @@ export function defineMcpApp<Input extends z.ZodObject, Output extends z.ZodType
     icons: CLOUDFLARE_ICONS,
     _meta: meta,
     inputSchema: listedJsonSchema(definition.input),
-    outputSchema: listedJsonSchema(definition.output)
+    outputSchema: listedJsonSchema(definition.output, OUTPUT_JSON_SCHEMA_OPTIONS)
   }
   const { _meta: _view, ...plain } = tool
   const textTool: Tool = { ...plain, description: definition.descriptionWithoutView }
@@ -367,7 +381,7 @@ export function defineMcpApp<Input extends z.ZodObject, Output extends z.ZodType
     readPosts: definition.readPosts ?? [],
     controls: definition.controls ?? [],
     inputSchema: withCachedJsonSchema(definition.input, asListed),
-    outputSchema: withCachedJsonSchema(definition.output, asListed),
+    outputSchema: withCachedJsonSchema(definition.output, asListed, OUTPUT_JSON_SCHEMA_OPTIONS),
     async call(args, context, ctx) {
       const parsed = definition.input.safeParse(args)
       if (!parsed.success) {

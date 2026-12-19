@@ -14,6 +14,11 @@ import { MCP_URL, modernMcpRequest, parseMcpResult } from './helpers/mcp'
 import { connectWithOAuth } from './helpers/oauth'
 import { clearSpec, seedSpec } from './helpers/spec'
 import released from './fixtures/d1-studio-output-schema.json'
+import {
+  expectListedOutputSchemaAccepts,
+  inlineJsonSchemaRefs,
+  listedOutputSchemaErrors
+} from './helpers/app-output-schema'
 import { server } from './setup/msw'
 
 const ACCOUNT = '023e105f4ecef8ad9ca31a8372d0c353'
@@ -57,16 +62,17 @@ async function call(
   const response = await exports.default.fetch(
     modernMcpRequest(token, 'tools/call', { name: 'd1_studio', arguments: args }, { url, mcpApps })
   )
-  return (
-    (await parseMcpResult(response)) as {
-      result?: {
-        isError?: boolean
-        structuredContent?: D1StudioResult
-        content?: { text: string }[]
-        _meta?: Record<string, unknown>
-      }
+  const { result } = (await parseMcpResult(response)) as {
+    result?: {
+      isError?: boolean
+      structuredContent?: D1StudioResult
+      content?: { text: string }[]
+      _meta?: Record<string, unknown>
     }
-  ).result!
+  }
+  // Every result this file gets must still pass the outputSchema tools/list lists, $refs resolved.
+  expectListedOutputSchemaAccepts('d1_studio', result)
+  return result!
 }
 
 beforeEach(async () => {
@@ -759,6 +765,13 @@ describe('structuredContent and the released outputSchema (Claude validates agai
     // Assert: a client that listed before this deploy still accepts the result.
     expect(errorsOf(released, result.structuredContent)).toEqual([])
     expect(errorsOf(schema, result.structuredContent)).toEqual([])
+    // The listed schema reaches `answer` through a $ref, and a key it doesn't list there still fails.
+    const extra = {
+      ...result.structuredContent,
+      answer: { ...result.structuredContent!.answer, extra: 1 }
+    }
+    expect(errorsOf(schema, extra)).not.toEqual([])
+    expect(listedOutputSchemaErrors('d1_studio', extra)).not.toEqual([])
   })
 
   it('lists the released schema: a change must update the fixture, minding clients that cached the old one', async () => {
@@ -766,6 +779,10 @@ describe('structuredContent and the released outputSchema (Claude validates agai
       modernMcpRequest(TOKEN, 'tools/list', {}, { mcpApps: true })
     )
     const tools = ((await parseMcpResult(listed)) as { result: { tools: Tool[] } }).result.tools
-    expect(tools.find((t) => t.name === 'd1_studio')!.outputSchema).toEqual(released)
+    const schema = tools.find((t) => t.name === 'd1_studio')!.outputSchema
+    // The listing writes a sub-schema used twice once, under $defs (zod's reused: 'ref'). With each $ref
+    // inlined again it is the released schema exactly: the same keys, types and requirements, nothing loosened.
+    expect(schema).toHaveProperty('$defs')
+    expect(inlineJsonSchemaRefs(schema)).toEqual(released)
   })
 })

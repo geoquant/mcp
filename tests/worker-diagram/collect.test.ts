@@ -21,6 +21,7 @@ import {
 import { buildCompactModel } from '../../src/worker-diagram/app/model'
 import { ScopeChallenge } from '../../src/scope-challenge'
 import { API_BASE, cfError, cfSuccess, mockIdentityProbe } from '../helpers/cloudflare-api'
+import { expectListedOutputSchemaAccepts } from '../helpers/app-output-schema'
 import { clearKv } from '../helpers/kv'
 import {
   MCP_URL,
@@ -99,11 +100,14 @@ async function call(
   suffix = '',
   url = DIRECT_URL
 ) {
-  return parseMcpResult(
+  const body = await parseMcpResult(
     await exports.default.fetch(
       new Request(url + suffix, mcpToolCallRequest(token, 'workers_diagram', args))
     )
   )
+  // Every result this file gets must still pass the outputSchema tools/list lists, $refs resolved.
+  expectListedOutputSchemaAccepts('workers_diagram', body.result)
+  return body
 }
 
 function boundary(signal = new AbortController().signal) {

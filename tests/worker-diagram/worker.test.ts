@@ -2,6 +2,7 @@ import { env, exports } from 'cloudflare:workers'
 import { http, HttpResponse } from 'msw'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { API_BASE, mockIdentityProbe } from '../helpers/cloudflare-api'
+import { expectListedOutputSchemaAccepts } from '../helpers/app-output-schema'
 import { clearKv } from '../helpers/kv'
 import { clearSpec, seedSpec } from '../helpers/spec'
 import {
@@ -206,6 +207,8 @@ describe.each([DIRECT_URL, MCP_URL])('Worker diagram integration at %s', (url) =
       ).result
     const viewed = await call(true)
     const textOnly = await call(false)
+    expectListedOutputSchemaAccepts('workers_diagram', viewed)
+    expectListedOutputSchemaAccepts('workers_diagram', textOnly)
 
     const json = JSON.stringify(viewed?.structuredContent)
     expect(viewed?.isError).not.toBe(true)
